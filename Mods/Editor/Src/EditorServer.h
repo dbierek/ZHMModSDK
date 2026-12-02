@@ -85,6 +85,7 @@ private:
     static std::vector<std::string> WriteUIControlsJson(const SceneEntities& p_UIControlEntities);
     static void WriteScatterMaterials(std::ostream& p_Stream, ZEntityRef p_Container);
     static std::vector<std::string> WriteScattersJson(const SceneEntities& p_ScatterEntities);
+    static std::vector<std::string> WriteVoxelSpacesJson(const SceneEntities& p_VoxelSpaceEntities);
     static std::string WriteCrowdEntity(ZEntityRef p_Crowd, const CrowdVolumeIndices& p_VolumeIndices);
     static std::string WriteVolumeShape(ZEntityRef p_Shape);
     static void WriteCrowdTeleport(std::ostream& p_Stream, ZEntityRef p_Teleport);

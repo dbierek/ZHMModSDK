@@ -747,14 +747,17 @@ void EditorServer::SendNavKitScene(const std::string& p_ClientId, bool s_OnlyCol
                     const auto s_ScattersJson = WriteScattersJson(
                         Plugin()->FindEntitiesByType("ZScatterContainerEntity", "00880D411580DC12")
                     );
+                    const auto s_VoxelSpacesJson = WriteVoxelSpacesJson(
+                        Plugin()->FindEntitiesByType("ZVoxelSpaceEntity", "004F55370A76C8D1")
+                    );
                     const auto s_CrowdsJson = WriteCrowdsJson(s_VolumeBoxEntities, s_VolumeSphereEntities);
 
                     DeferToClient(
                         p_ClientId,
                         [s_PfBoxEntities, s_PfSeedPointEntities, s_GateEntities, s_RoomEntities,
                             s_AIAreaWorldEntities, s_AIAreaEntities, s_VolumeBoxEntities, s_VolumeSphereEntities,
-                            s_MapSpaceConfigEntities, s_UIControlsJson, s_ScattersJson, s_CrowdsJson, s_Backdrops,
-                            p_PrimMatis, p_MatiTextures](WebSocket* p_Socket) {
+                            s_MapSpaceConfigEntities, s_UIControlsJson, s_ScattersJson, s_VoxelSpacesJson, s_CrowdsJson,
+                            s_Backdrops, p_PrimMatis, p_MatiTextures](WebSocket* p_Socket) {
                                 p_Socket->send("],\"pfBoxes\":[", uWS::OpCode::TEXT);
                                 SendEntitiesDetails(p_Socket, s_PfBoxEntities);
 
@@ -790,6 +793,9 @@ void EditorServer::SendNavKitScene(const std::string& p_ClientId, bool s_OnlyCol
 
                                 p_Socket->send("],\"scatters\":[", uWS::OpCode::TEXT);
                                 SendJsonList(p_Socket, s_ScattersJson);
+
+                                p_Socket->send("],\"voxelSpaces\":[", uWS::OpCode::TEXT);
+                                SendJsonList(p_Socket, s_VoxelSpacesJson);
 
                                 p_Socket->send("],\"backdrops\":[", uWS::OpCode::TEXT);
                                 SendJsonList(p_Socket, *s_Backdrops);
@@ -1575,6 +1581,58 @@ std::vector<std::string> EditorServer::WriteScattersJson(const SceneEntities& p_
     }
 
     return s_Scatters;
+}
+
+namespace {
+    // SVoxelSpaceBakeOptions, which the SDK does not define: the size of a voxel and of the cells of the octree.
+    struct VoxelSpaceBakeOptions {
+        float32 fVoxelSize;
+        SVector2 vSVOCellSize;
+    };
+
+    static_assert(sizeof(VoxelSpaceBakeOptions) == 0xC);
+}
+
+// The ZVoxelSpaceEntity entities: boxes of air that flying agents such as drones find their way through, with the VOXL
+// resource that holds the octree of that air. NavKit draws the VOXLs in the box and builds new ones from the GLB.
+std::vector<std::string> EditorServer::WriteVoxelSpacesJson(const SceneEntities& p_VoxelSpaceEntities) {
+    std::vector<std::string> s_VoxelSpaces;
+
+    for (const auto& s_Entity : p_VoxelSpaceEntities | std::views::elements<2>) {
+        std::ostringstream s_Stream;
+        s_Stream << "{";
+        WriteEntityIdentity(s_Stream, s_Entity);
+        s_Stream << write_json("transform") << ":";
+        WriteWorldMatrix(s_Stream, s_Entity);
+        // m_vGlobalSize is the box's full size.
+        s_Stream << "," << write_json("globalSize") << ":";
+        WriteTypedProperty<SVector3>(s_Stream, s_Entity, "m_vGlobalSize", [&](const SVector3& p_Size) {
+            WriteSVector3(s_Stream, p_Size);
+        });
+        s_Stream << "," << write_json("voxelData") << ":"
+            << write_json(ReadResourceHash(s_Entity, "m_pVoxelDataResource"));
+
+        // Reading it as bool, as ZVariant needs a type the game has registered; the property's own type replaces that.
+        const auto s_BakeOptions = s_Entity.GetProperty<bool>("m_sBakeOptions");
+
+        if (!s_BakeOptions.IsEmpty()) {
+            const auto* s_Type = s_BakeOptions.GetTypeID()->GetTypeInfo();
+
+            if (s_Type && s_Type->pszTypeName && std::string_view(s_Type->pszTypeName) == "SVoxelSpaceBakeOptions" &&
+                s_Type->m_nTypeSize == sizeof(VoxelSpaceBakeOptions)) {
+                const auto* s_Options = static_cast<const VoxelSpaceBakeOptions*>(s_BakeOptions.GetData());
+                s_Stream << "," << write_json("voxelSize") << ":" << write_json(s_Options->fVoxelSize);
+                s_Stream << "," << write_json("svoCellSize") << ":{" << write_json("x") << ":"
+                    << write_json(s_Options->vSVOCellSize.x) << "," << write_json("y") << ":"
+                    << write_json(s_Options->vSVOCellSize.y) << "}";
+            }
+        }
+
+        s_Stream << "}";
+        s_VoxelSpaces.push_back(s_Stream.str());
+    }
+
+    return s_VoxelSpaces;
 }
 
 EditorServer::CrowdsJson EditorServer::WriteCrowdsJson(
