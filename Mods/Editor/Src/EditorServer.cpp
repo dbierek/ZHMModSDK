@@ -648,6 +648,7 @@ void EditorServer::SendNavKitScene(const std::string& p_ClientId, bool s_OnlyCol
     );
 
     auto s_AnyMeshSentOverall = std::make_shared<bool>(false);
+    auto s_Backdrops = std::make_shared<std::vector<std::string>>();
     auto s_TotalMeshesSent = std::make_shared<int>(0);
     auto s_LastLoggedMilestone = std::make_shared<int>(0);
 
@@ -655,7 +656,8 @@ void EditorServer::SendNavKitScene(const std::string& p_ClientId, bool s_OnlyCol
 
     Plugin()->FindMeshes(
         s_OnlyCollidableMeshes,
-        [this, p_ClientId, s_AnyMeshSentOverall, s_TotalMeshesSent, s_LastLoggedMilestone](
+        [this, p_ClientId, s_OnlyCollidableMeshes, s_AnyMeshSentOverall, s_Backdrops, s_TotalMeshesSent,
+            s_LastLoggedMilestone](
             const std::vector<NavKitMeshEntity>& p_Entities,
             const std::map<std::string, NavKitMatiTextures>& p_MatiTextures,
             const std::map<std::string, std::vector<std::string>>& p_PrimMatis,
@@ -674,8 +676,32 @@ void EditorServer::SendNavKitScene(const std::string& p_ClientId, bool s_OnlyCol
 
                         *s_LastLoggedMilestone = currentMilestone;
                     }
-                    for (auto& [s_AlocHash, s_PrimHash, s_Quat, s_RoomName, s_FolderName, s_Entity, s_IsWater] : p_Entities) {
-                        if (IsExcludedFromNavMeshExport(s_Entity)) continue;
+                    for (auto& [s_AlocHash, s_PrimHash, s_Quat, s_RoomName, s_FolderName, s_Entity, s_IsWater,
+                             s_IsBackdrop, s_IsCollidable] : p_Entities) {
+                        const auto s_WriteMesh = [&](std::ostream& p_Stream) {
+                            p_Stream << "{";
+                            p_Stream << write_json("alocHash") << ":" << write_json(s_AlocHash) << ",";
+                            p_Stream << write_json("primHash") << ":" << write_json(s_PrimHash) << ",";
+                            p_Stream << write_json("roomName") << ":" << write_json(s_RoomName) << ",";
+                            p_Stream << write_json("roomFolderName") << ":" << write_json(s_FolderName) << ",";
+                            p_Stream << write_json("isWater") << ":" << (s_IsWater ? "true" : "false") << ",";
+                            p_Stream << write_json("entity") << ":";
+
+                            WriteEntityTransforms(p_Stream, s_Quat, s_Entity);
+                            p_Stream << "}";
+                        };
+                        const bool s_IsExcluded = IsExcludedFromNavMeshExport(s_Entity);
+
+                        // What is seen around the level but is no part of its collision goes to a list of its own.
+                        if (s_IsBackdrop && (s_IsExcluded || !s_IsCollidable)) {
+                            std::ostringstream s_BackdropJson;
+                            s_WriteMesh(s_BackdropJson);
+                            s_Backdrops->push_back(s_BackdropJson.str());
+                        }
+
+                        if (s_IsExcluded || (s_OnlyCollidableMeshes && !s_IsCollidable && !s_IsWater)) {
+                            continue;
+                        }
 
                         if (!s_IsFirstItemInBatch) {
                             s_BatchJson << ",";
@@ -683,16 +709,7 @@ void EditorServer::SendNavKitScene(const std::string& p_ClientId, bool s_OnlyCol
 
                         s_IsFirstItemInBatch = false;
                         s_DidPrepareDataThisBatch = true;
-                        s_BatchJson << "{";
-                        s_BatchJson << write_json("alocHash") << ":" << write_json(s_AlocHash) << ",";
-                        s_BatchJson << write_json("primHash") << ":" << write_json(s_PrimHash) << ",";
-                        s_BatchJson << write_json("roomName") << ":" << write_json(s_RoomName) << ",";
-                        s_BatchJson << write_json("roomFolderName") << ":" << write_json(s_FolderName) << ",";
-                        s_BatchJson << write_json("isWater") << ":" << (s_IsWater ? "true" : "false") << ",";
-                        s_BatchJson << write_json("entity") << ":";
-
-                        WriteEntityTransforms(s_BatchJson, s_Quat, s_Entity);
-                        s_BatchJson << "}";
+                        s_WriteMesh(s_BatchJson);
                     }
                 }
                 if (s_DidPrepareDataThisBatch) {
@@ -727,14 +744,17 @@ void EditorServer::SendNavKitScene(const std::string& p_ClientId, bool s_OnlyCol
                     const auto s_UIControlsJson = WriteUIControlsJson(
                         Plugin()->FindEntitiesByType("ZUIControlEntity", "002C4526CC9753E6")
                     );
+                    const auto s_ScattersJson = WriteScattersJson(
+                        Plugin()->FindEntitiesByType("ZScatterContainerEntity", "00880D411580DC12")
+                    );
                     const auto s_CrowdsJson = WriteCrowdsJson(s_VolumeBoxEntities, s_VolumeSphereEntities);
 
                     DeferToClient(
                         p_ClientId,
                         [s_PfBoxEntities, s_PfSeedPointEntities, s_GateEntities, s_RoomEntities,
                             s_AIAreaWorldEntities, s_AIAreaEntities, s_VolumeBoxEntities, s_VolumeSphereEntities,
-                            s_MapSpaceConfigEntities, s_UIControlsJson, s_CrowdsJson, p_PrimMatis,
-                            p_MatiTextures](WebSocket* p_Socket) {
+                            s_MapSpaceConfigEntities, s_UIControlsJson, s_ScattersJson, s_CrowdsJson, s_Backdrops,
+                            p_PrimMatis, p_MatiTextures](WebSocket* p_Socket) {
                                 p_Socket->send("],\"pfBoxes\":[", uWS::OpCode::TEXT);
                                 SendEntitiesDetails(p_Socket, s_PfBoxEntities);
 
@@ -767,6 +787,12 @@ void EditorServer::SendNavKitScene(const std::string& p_ClientId, bool s_OnlyCol
 
                                 p_Socket->send("],\"uiControls\":[", uWS::OpCode::TEXT);
                                 SendJsonList(p_Socket, s_UIControlsJson);
+
+                                p_Socket->send("],\"scatters\":[", uWS::OpCode::TEXT);
+                                SendJsonList(p_Socket, s_ScattersJson);
+
+                                p_Socket->send("],\"backdrops\":[", uWS::OpCode::TEXT);
+                                SendJsonList(p_Socket, *s_Backdrops);
 
                                 p_Socket->send("],\"crowds\":[", uWS::OpCode::TEXT);
                                 SendJsonList(p_Socket, s_CrowdsJson.Crowds);
@@ -1427,6 +1453,130 @@ std::vector<std::string> EditorServer::WriteUIControlsJson(const SceneEntities& 
     return s_UIControls;
 }
 
+namespace {
+    // The resource a ZRuntimeResourceID property holds at runtime, or an empty string.
+    std::string ReadResourceHash(const ZEntityRef p_Entity, const std::string_view p_Name) {
+        const auto s_Value = p_Entity.GetProperty<ZResourcePtr>(ZString(p_Name));
+
+        if (s_Value.IsEmpty() || !s_Value.GetTypeID()->GetTypeInfo()->IsResource()) {
+            return {};
+        }
+
+        const auto* s_Resource = static_cast<const ZResourcePtr*>(s_Value.GetData());
+
+        if (s_Resource->m_nResourceIndex.val < 0) {
+            return {};
+        }
+
+        const auto s_Rid = s_Resource->GetResourceInfo().rid;
+
+        return std::format("{:08X}{:08X}", s_Rid.m_IDHigh, s_Rid.m_IDLow);
+    }
+
+    template <typename T>
+    T ReadProperty(const ZEntityRef p_Entity, const std::string_view p_Name, const T& p_Default) {
+        const auto s_Value = p_Entity.GetProperty<T>(ZString(p_Name));
+
+        if (s_Value.IsEmpty()) {
+            return p_Default;
+        }
+
+        const T* s_Data = s_Value.template As<T>();
+
+        return s_Data ? *s_Data : p_Default;
+    }
+}
+
+// The scatter materials of a ZScatterContainerEntity: how the meshes they scatter are spread, turned and sized.
+void EditorServer::WriteScatterMaterials(std::ostream& p_Stream, ZEntityRef p_Container) {
+    p_Stream << "," << write_json("materials") << ":[";
+    bool s_First = true;
+
+    for (const auto& s_Material : ReadEntityRefArrayProperty(p_Container, "Materials")) {
+        if (!s_Material) {
+            continue;
+        }
+
+        p_Stream << (s_First ? "{" : ",{");
+        s_First = false;
+        p_Stream << write_json("density") << ":" << write_json(ReadProperty<float32>(s_Material, "m_fDensity", 0.f));
+        p_Stream << "," << write_json("cutoffDistance") << ":"
+            << write_json(ReadProperty<float32>(s_Material, "m_fCutoffDistance", 0.f));
+        p_Stream << "," << write_json("scaleBeginDistance") << ":"
+            << write_json(ReadProperty<float32>(s_Material, "m_fScaleBeginDistance", 0.f));
+        p_Stream << "," << write_json("surfaceAdherence") << ":"
+            << write_json(ReadProperty<float32>(s_Material, "m_fSurfaceAdherence", 0.f));
+        p_Stream << "," << write_json("bend") << ":"
+            << (ReadProperty<bool>(s_Material, "m_bBend", false) ? "true" : "false");
+        p_Stream << "," << write_json("bendConstraint") << ":"
+            << write_json(ReadProperty<float32>(s_Material, "m_fBendContraint", 0.f));
+        p_Stream << "," << write_json("primitives") << ":[";
+        bool s_FirstPrimitive = true;
+
+        for (const auto& s_Primitive : ReadEntityRefArrayProperty(s_Material, "m_MaterialPrimitives")) {
+            const auto s_Prim = s_Primitive ? ReadResourceHash(s_Primitive, "Primitive") : std::string();
+
+            if (s_Prim.empty()) {
+                continue;
+            }
+
+            p_Stream << (s_FirstPrimitive ? "{" : ",{");
+            s_FirstPrimitive = false;
+            p_Stream << write_json("prim") << ":" << write_json(s_Prim);
+            p_Stream << "," << write_json("minSize") << ":"
+                << write_json(ReadProperty<float32>(s_Primitive, "m_fMinSize", 1.f));
+            p_Stream << "," << write_json("maxSize") << ":"
+                << write_json(ReadProperty<float32>(s_Primitive, "m_fMaxSize", 1.f));
+            p_Stream << "," << write_json("weight") << ":"
+                << write_json(ReadProperty<float32>(s_Primitive, "m_fWeight", 1.f));
+            p_Stream << "," << write_json("baseRotation") << ":";
+            WriteSVector3(p_Stream, ReadProperty<SVector3>(s_Primitive, "m_vBaseRotation", SVector3(0.f, 0.f, 0.f)));
+            p_Stream << "," << write_json("randomRotation") << ":";
+            WriteSVector3(p_Stream, ReadProperty<SVector3>(s_Primitive, "m_vRandomRotation", SVector3(0.f, 0.f, 0.f)));
+            p_Stream << "}";
+        }
+
+        p_Stream << "]}";
+    }
+
+    p_Stream << "]";
+}
+
+// The ZScatterContainerEntity entities, which scatter small meshes such as grass over the ground, with the SCDA
+// resource that holds where each one is, if they have one. NavKit reads the tall grass from those for the map GFX it
+// builds, and builds the SCDAs of its own scatter boxes from the materials.
+std::vector<std::string> EditorServer::WriteScattersJson(const SceneEntities& p_ScatterEntities) {
+    std::vector<std::string> s_Scatters;
+
+    for (const auto& s_Entity : p_ScatterEntities | std::views::elements<2>) {
+        std::ostringstream s_Stream;
+        s_Stream << "{";
+        WriteEntityIdentity(s_Stream, s_Entity);
+        s_Stream << write_json("transform") << ":";
+        WriteWorldMatrix(s_Stream, s_Entity);
+        // m_vSize is the container's half extents.
+        s_Stream << "," << write_json("halfSize") << ":";
+        WriteTypedProperty<SVector3>(s_Stream, s_Entity, "m_vSize", [&](const SVector3& p_Size) {
+            WriteSVector3(s_Stream, p_Size);
+        });
+        s_Stream << "," << write_json("scatterData") << ":" << write_json(ReadResourceHash(s_Entity, "m_ScatterData"));
+        s_Stream << "," << write_json("seed") << ":" << ReadProperty<uint32>(s_Entity, "m_nRandomSeed", 0);
+
+        // The entity that has the container's template as its type, which is what differs between two of them.
+        if (const auto s_Owner = s_Entity.GetOwningEntity()) {
+            s_Stream << "," << write_json("instance") << ":{" << write_json("id") << ":"
+                << write_json(std::format("{:016x}", s_Owner->GetType()->m_nEntityID)) << "," << write_json("name")
+                << ":" << write_json(Plugin()->GetEntityName(s_Owner, false)) << "}";
+        }
+
+        WriteScatterMaterials(s_Stream, s_Entity);
+        s_Stream << "}";
+        s_Scatters.push_back(s_Stream.str());
+    }
+
+    return s_Scatters;
+}
+
 EditorServer::CrowdsJson EditorServer::WriteCrowdsJson(
     const SceneEntities& p_VolumeBoxEntities, const SceneEntities& p_VolumeSphereEntities
 ) {
@@ -1604,6 +1754,7 @@ void EditorServer::WriteEntityTransforms(std::ostream& p_Stream, Quat p_Quat, ZE
         {"m_aInclusions", "inclusions"},
         {"m_nGroupSize", "groupSize"}
     };
+    bool s_IsMapSpaceConfig = false;
 
     if (const auto s_EntityType = p_Entity->GetType(); s_EntityType && s_EntityType->m_pPropertyData) {
         for (uint32_t i = 0; i < s_EntityType->m_pPropertyData->size(); ++i) {
@@ -1623,6 +1774,7 @@ void EditorServer::WriteEntityTransforms(std::ostream& p_Stream, Quat p_Quat, ZE
                 if (const auto [s_data, s_size] = HM3_GetPropertyName(s_Property->m_nPropertyID); s_size > 0) {
                     auto s_PropertyNameView = std::string_view(s_data, s_size);
                     if (propNameToFieldName.count(s_PropertyNameView)) {
+                        s_IsMapSpaceConfig |= s_PropertyNameView == "m_aInclusions";
                         p_Stream << ",";
                         p_Stream << write_json(propNameToFieldName.at(s_PropertyNameView)) << ":";
                         WriteProperty(p_Stream, p_Entity, s_Property);
@@ -1631,6 +1783,7 @@ void EditorServer::WriteEntityTransforms(std::ostream& p_Stream, Quat p_Quat, ZE
             }
             else if (s_PropertyInfo->m_pszPropertyName) {
                 if (propNameToFieldName.count(s_PropertyInfo->m_pszPropertyName)) {
+                    s_IsMapSpaceConfig |= std::string_view(s_PropertyInfo->m_pszPropertyName) == "m_aInclusions";
                     p_Stream << ",";
                     p_Stream << write_json(propNameToFieldName.at(s_PropertyInfo->m_pszPropertyName)) << ":";
                     WriteProperty(p_Stream, p_Entity, s_Property);
@@ -1639,6 +1792,99 @@ void EditorServer::WriteEntityTransforms(std::ostream& p_Stream, Quat p_Quat, ZE
         }
     }
 
+    if (s_IsMapSpaceConfig) {
+        WriteMapSpaceBounds(p_Stream, p_Entity);
+    }
+
+    p_Stream << "}";
+}
+
+// The horizontal extent of a ZUIMapSpaceConfig: of its inclusion volumes and of the outlines of the map markers it
+// force-includes (Paris's satellite map has only those). NavKit places the map layers it builds by it.
+void EditorServer::WriteMapSpaceBounds(std::ostream& p_Stream, ZEntityRef p_Config) {
+    SVector2 s_Min(std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
+    SVector2 s_Max(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
+
+    // Adds the point with these coordinates in the space of the given axes and origin.
+    const auto s_Add = [&](const SMatrix& p_Matrix, float p_X, float p_Y, float p_Z) {
+        const float s_X = p_Matrix.XAxis.x * p_X + p_Matrix.YAxis.x * p_Y + p_Matrix.ZAxis.x * p_Z + p_Matrix.Trans.x;
+        const float s_Y = p_Matrix.XAxis.y * p_X + p_Matrix.YAxis.y * p_Y + p_Matrix.ZAxis.y * p_Z + p_Matrix.Trans.y;
+        s_Min = SVector2(std::min(s_Min.x, s_X), std::min(s_Min.y, s_Y));
+        s_Max = SVector2(std::max(s_Max.x, s_X), std::max(s_Max.y, s_Y));
+    };
+
+    for (const auto& s_Volume : ReadEntityRefArrayProperty(p_Config, "m_aInclusions")) {
+        const auto s_Spatial = s_Volume ? s_Volume.QueryInterface<ZSpatialEntity>() : nullptr;
+
+        if (!s_Spatial) {
+            continue;
+        }
+
+        const auto s_Property = s_Volume.GetProperty<SVector3>("m_vGlobalSize");
+        const SVector3* s_Size = s_Property.IsEmpty() ? nullptr : s_Property.As<SVector3>();
+
+        if (!s_Size) {
+            continue;
+        }
+
+        const SMatrix s_Matrix = s_Spatial->GetObjectToWorldMatrix();
+
+        for (int i = 0; i < 8; ++i) {
+            s_Add(
+                s_Matrix, s_Size->x * (i & 1 ? 0.5f : -0.5f), s_Size->y * (i & 2 ? 0.5f : -0.5f),
+                s_Size->z * (i & 4 ? 0.5f : -0.5f)
+            );
+        }
+    }
+
+    // SMapMarkerData holds nothing but its path's points.
+    using MarkerPaths = TArray<TArray<SVector2>>;
+
+    for (const auto& s_Marker : ReadEntityRefArrayProperty(p_Config, "m_aForceIncludes")) {
+        const auto s_Spatial = s_Marker ? s_Marker.QueryInterface<ZSpatialEntity>() : nullptr;
+
+        if (!s_Spatial) {
+            continue;
+        }
+
+        // Reading it as bool, as ZVariant needs a type the game has registered; the property's own type replaces that.
+        const auto s_Property = s_Marker.GetProperty<bool>("m_aData");
+
+        if (s_Property.IsEmpty() || !s_Property.GetTypeID()->GetTypeInfo()->IsArray()) {
+            continue;
+        }
+
+        const auto* s_ArrayType = reinterpret_cast<const IArrayType*>(s_Property.GetTypeID()->GetTypeInfo());
+        const auto* s_ElementType = s_ArrayType->containerType.elementType->GetTypeInfo();
+
+        if (!s_ElementType || !s_ElementType->pszTypeName ||
+            std::string_view(s_ElementType->pszTypeName) != "SMapMarkerData" ||
+            s_ElementType->m_nTypeSize != sizeof(TArray<SVector2>)) {
+            continue;
+        }
+
+        const SMatrix s_Matrix = s_Spatial->GetObjectToWorldMatrix();
+
+        for (const auto& s_Path : *static_cast<const MarkerPaths*>(s_Property.GetData())) {
+            for (const auto& s_Point : s_Path) {
+                s_Add(s_Matrix, s_Point.x, s_Point.y, 0.f);
+            }
+        }
+    }
+
+    if (s_Min.x > s_Max.x) {
+        return;
+    }
+
+    const auto s_WritePoint = [&](const SVector2& p_Point) {
+        p_Stream << "{" << write_json("x") << ":" << write_json(p_Point.x) << "," << write_json("y") << ":"
+            << write_json(p_Point.y) << "}";
+    };
+
+    p_Stream << "," << write_json("bounds") << ":{" << write_json("min") << ":";
+    s_WritePoint(s_Min);
+    p_Stream << "," << write_json("max") << ":";
+    s_WritePoint(s_Max);
     p_Stream << "}";
 }
 

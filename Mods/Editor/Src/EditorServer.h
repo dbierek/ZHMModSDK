@@ -83,6 +83,8 @@ private:
         const SceneEntities& p_VolumeBoxEntities, const SceneEntities& p_VolumeSphereEntities
     );
     static std::vector<std::string> WriteUIControlsJson(const SceneEntities& p_UIControlEntities);
+    static void WriteScatterMaterials(std::ostream& p_Stream, ZEntityRef p_Container);
+    static std::vector<std::string> WriteScattersJson(const SceneEntities& p_ScatterEntities);
     static std::string WriteCrowdEntity(ZEntityRef p_Crowd, const CrowdVolumeIndices& p_VolumeIndices);
     static std::string WriteVolumeShape(ZEntityRef p_Shape);
     static void WriteCrowdTeleport(std::ostream& p_Stream, ZEntityRef p_Teleport);
@@ -92,6 +94,7 @@ private:
     );
     static void WriteVolume(std::ostream& p_Stream, ZEntityRef p_Volume);
     static void WriteControlPoints(std::ostream& p_Stream, ZEntityRef p_Entity);
+    static void WriteMapSpaceBounds(std::ostream& p_Stream, ZEntityRef p_Config);
     static void WriteWorldMatrix(std::ostream& p_Stream, ZEntityRef p_Entity);
     static void WriteSVector3(std::ostream& p_Stream, const SVector3& p_Vector);
     static void WriteCrowdVolumeIndexArray(

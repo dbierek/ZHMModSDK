@@ -334,6 +334,33 @@ std::pair<std::string, std::string> Editor::FindRoomForEntity(
     return std::make_pair(m_CachedEntityTreeMap.at(p_Entity)->Parent.lock()->Name, "No_Room");
 }
 
+namespace {
+    // Whether a mesh is visible and at least this wide, in metres.
+    constexpr float c_BackdropWidth = 8.f;
+
+    bool IsBackdrop(const ZEntityRef p_Entity) {
+        auto* s_Spatial = p_Entity.QueryInterface<ZSpatialEntity>();
+
+        if (!s_Spatial || !s_Spatial->m_bVisible || s_Spatial->m_bParentHidden) {
+            return false;
+        }
+
+        float4 s_Min, s_Max;
+        s_Spatial->CalculateBounds(s_Min, s_Max, 1, 0);
+        const SMatrix s_Matrix = s_Spatial->GetObjectToWorldMatrix();
+        const SVector3 s_Size(s_Max.x - s_Min.x, s_Max.y - s_Min.y, s_Max.z - s_Min.z);
+
+        // The size of the box around it, along the world's axes.
+        const float s_Width = std::abs(s_Matrix.XAxis.x) * s_Size.x + std::abs(s_Matrix.YAxis.x) * s_Size.y +
+            std::abs(s_Matrix.ZAxis.x) * s_Size.z;
+        const float s_Depth = std::abs(s_Matrix.XAxis.y) * s_Size.x + std::abs(s_Matrix.YAxis.y) * s_Size.y +
+            std::abs(s_Matrix.ZAxis.y) * s_Size.z;
+
+        // Skies are kilometres wide, and unset bounds are infinite.
+        return std::max(s_Width, s_Depth) >= c_BackdropWidth && std::max(s_Width, s_Depth) < 20000.f;
+    }
+}
+
 void Editor::FindAlocAndPrimForZGeomEntityNode(
     std::vector<NavKitMeshEntity>& p_Entities,
     const std::shared_ptr<EntityTreeNode>& p_Node,
@@ -360,7 +387,10 @@ void Editor::FindAlocAndPrimForZGeomEntityNode(
 
     // Water surfaces rarely have collision, but NavKit needs them even when it only asks for collidable meshes: it
     // keeps them out of the navmesh and draws them as water on the map.
-    if (!s_IsWater && p_OnlyCollidableMeshes && (s_AlocHash.empty() || s_AlocHash == "null")) {
+    const bool s_IsCollidable = !s_AlocHash.empty() && s_AlocHash != "null";
+    const bool s_IsBackdrop = IsBackdrop(p_Node->Entity);
+
+    if (!s_IsWater && !s_IsBackdrop && p_OnlyCollidableMeshes && !s_IsCollidable) {
         return;
     }
 
@@ -492,7 +522,9 @@ void Editor::FindAlocAndPrimForZGeomEntityNode(
                 s_RoomName,
                 s_FolderName,
                 p_Node->Entity,
-                s_IsWater
+                s_IsWater,
+                s_IsBackdrop,
+                s_IsCollidable
             );
         p_Entities.push_back(s_Entity);
     }
